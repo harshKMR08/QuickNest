@@ -1,0 +1,28 @@
+{
+  "version": "0.2.0",
+  "configurations": [
+    {
+      "name": "Launch Blinkit Clone",
+      "type": "node-terminal",
+      "request": "launch",
+      "command": "npm run dev"
+    },
+    {
+      "name": "Debug Blinkit Clone in Chrome",
+      "type": "pwa-chrome",
+      "request": "launch",
+      "url": "http://localhost:5173",
+      "webRoot": "${workspaceFolder}",
+      "preLaunchTask": "Run Blinkit Clone"
+    }
+  ],
+  "compounds": [
+    {
+      "name": "Run + Debug Blinkit Clone",
+      "configurations": [
+        "Launch Blinkit Clone",
+        "Debug Blinkit Clone in Chrome"
+      ]
+    }
+  ]
+}
