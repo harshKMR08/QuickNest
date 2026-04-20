@@ -19,14 +19,47 @@ import {
   quickActions
 } from "./data";
 
-const AUTH_STORAGE_KEY = "quicknest-user";
-const CART_STORAGE_KEY = "quicknest-cart";
+const USERS_STORAGE_KEY = "quicknest-users";
+const SESSION_STORAGE_KEY = "quicknest-session";
+const CARTS_STORAGE_KEY = "quicknest-carts";
+const PHONE_PATTERN = /^\+?\d[\d\s-]{8,14}$/;
+const EMAIL_PATTERN = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
 
 function App() {
+  const [showIntro, setShowIntro] = useState(true);
+
+  useEffect(() => {
+    const timeoutId = window.setTimeout(() => {
+      setShowIntro(false);
+    }, 3000);
+
+    return () => window.clearTimeout(timeoutId);
+  }, []);
+
+  if (showIntro) {
+    return <SplashScreen />;
+  }
+
   return (
     <BrowserRouter>
       <StoreApp />
     </BrowserRouter>
+  );
+}
+
+function SplashScreen() {
+  return (
+    <div className="splash-screen" aria-label="QuickNest loading screen">
+      <div className="splash-orb splash-orb-left" />
+      <div className="splash-orb splash-orb-right" />
+      <div className="splash-rings" />
+      <div className="splash-content">
+        <p className="splash-kicker">Instant delivery reimagined</p>
+        <h1 className="splash-title">QuickNest</h1>
+        <div className="splash-shine" />
+        <p className="splash-tagline">Fresh groceries, bold speed, seamless doorstep comfort.</p>
+      </div>
+    </div>
   );
 }
 
@@ -35,15 +68,22 @@ function StoreApp() {
     products: [],
     featuredCollections: []
   });
-  const [cart, setCart] = useState(() => {
-    const saved = localStorage.getItem(CART_STORAGE_KEY);
+  const [accounts, setAccounts] = useState(() => {
+    const saved = localStorage.getItem(USERS_STORAGE_KEY);
     return saved ? JSON.parse(saved) : {};
   });
-  const [user, setUser] = useState(() => {
-    const saved = localStorage.getItem(AUTH_STORAGE_KEY);
-    return saved ? JSON.parse(saved) : null;
+  const [activeUserId, setActiveUserId] = useState(() => {
+    return localStorage.getItem(SESSION_STORAGE_KEY) ?? "";
+  });
+  const [cartsByUser, setCartsByUser] = useState(() => {
+    const saved = localStorage.getItem(CARTS_STORAGE_KEY);
+    return saved ? JSON.parse(saved) : { guest: {} };
   });
   const [search, setSearch] = useState("");
+
+  const user = activeUserId ? accounts[activeUserId] ?? null : null;
+  const activeCartKey = user?.id ?? "guest";
+  const cart = cartsByUser[activeCartKey] ?? {};
 
   useEffect(() => {
     fetchCatalog().then((response) => {
@@ -55,17 +95,21 @@ function StoreApp() {
   }, []);
 
   useEffect(() => {
-    localStorage.setItem(CART_STORAGE_KEY, JSON.stringify(cart));
-  }, [cart]);
+    localStorage.setItem(USERS_STORAGE_KEY, JSON.stringify(accounts));
+  }, [accounts]);
 
   useEffect(() => {
-    if (user) {
-      localStorage.setItem(AUTH_STORAGE_KEY, JSON.stringify(user));
+    localStorage.setItem(CARTS_STORAGE_KEY, JSON.stringify(cartsByUser));
+  }, [cartsByUser]);
+
+  useEffect(() => {
+    if (activeUserId) {
+      localStorage.setItem(SESSION_STORAGE_KEY, activeUserId);
       return;
     }
 
-    localStorage.removeItem(AUTH_STORAGE_KEY);
-  }, [user]);
+    localStorage.removeItem(SESSION_STORAGE_KEY);
+  }, [activeUserId]);
 
   const filteredProducts = useMemo(() => {
     const term = search.trim().toLowerCase();
@@ -97,30 +141,114 @@ function StoreApp() {
     );
   }, [cart]);
 
-  const addToCart = (productId) => {
-    setCart((current) => ({
+  const registerUser = (payload) => {
+    const accountId = createAccountId(payload.email, payload.phone);
+    const nextUser = {
+      id: accountId,
+      name: payload.name,
+      phone: payload.phone,
+      email: payload.email,
+      address: payload.address
+    };
+
+    setAccounts((current) => ({
       ...current,
-      [productId]: (current[productId] ?? 0) + 1
+      [accountId]: nextUser
+    }));
+
+    setCartsByUser((current) => ({
+      ...current,
+      [accountId]: current[accountId] ?? {}
+    }));
+
+    return nextUser;
+  };
+
+  const loginUser = (payload) => {
+    const normalizedPhone = normalizePhone(payload.phone);
+    const normalizedEmail = payload.email.trim().toLowerCase();
+    const matchedAccount = Object.values(accounts).find((account) => {
+      const phoneMatches =
+        normalizedPhone && normalizePhone(account.phone) === normalizedPhone;
+      const emailMatches =
+        normalizedEmail && account.email?.trim().toLowerCase() === normalizedEmail;
+      return phoneMatches || emailMatches;
+    });
+
+    if (!matchedAccount) {
+      return {
+        ok: false,
+        message: "No registered QuickNest user matched that phone number or email."
+      };
+    }
+
+    setActiveUserId(matchedAccount.id);
+    setCartsByUser((current) => ({
+      ...current,
+      [matchedAccount.id]: current[matchedAccount.id] ?? {}
+    }));
+
+    return { ok: true, user: matchedAccount };
+  };
+
+  const logoutUser = () => {
+    setActiveUserId("");
+  };
+
+  const saveProfile = (payload) => {
+    if (!user) {
+      return;
+    }
+
+    const accountId = user.id;
+    const nextUser = {
+      id: accountId,
+      name: payload.name,
+      phone: payload.phone,
+      email: payload.email,
+      address: payload.address
+    };
+
+    setAccounts((current) => ({
+      ...current,
+      [accountId]: nextUser
     }));
   };
 
-  const updateQuantity = (productId, change) => {
-    setCart((current) => {
-      const nextQuantity = (current[productId] ?? 0) + change;
-      if (nextQuantity <= 0) {
-        const nextCart = { ...current };
-        delete nextCart[productId];
-        return nextCart;
-      }
-
-      return { ...current, [productId]: nextQuantity };
+  const addToCart = (productId) => {
+    setCartsByUser((current) => {
+      const activeCart = current[activeCartKey] ?? {};
+      return {
+        ...current,
+        [activeCartKey]: {
+          ...activeCart,
+          [productId]: (activeCart[productId] ?? 0) + 1
+        }
+      };
     });
   };
 
-  const login = (payload) => {
-    setUser({
-      name: payload.name,
-      phone: payload.phone
+  const updateQuantity = (productId, change) => {
+    setCartsByUser((current) => {
+      const activeCart = current[activeCartKey] ?? {};
+      const nextQuantity = (activeCart[productId] ?? 0) + change;
+
+      if (nextQuantity <= 0) {
+        const nextCart = { ...activeCart };
+        delete nextCart[productId];
+        return {
+          ...current,
+          [activeCartKey]: nextCart
+        };
+      }
+
+      return {
+        ...current,
+        [activeCartKey]: {
+          ...activeCart,
+          [productId]: nextQuantity
+        }
+      };
     });
   };
 
@@ -168,23 +296,41 @@ function StoreApp() {
                 />
               }
             />
-            <Route path="/account" element={<AccountPage user={user} onLogin={login} />} />
+            <Route
+              path="/register"
+              element={<RegistrationPage user={user} onRegister={registerUser} />}
+            />
+            <Route
+              path="/login"
+              element={<LoginPage user={user} onLogin={loginUser} hasAccounts={Object.keys(accounts).length > 0} />}
+            />
+            <Route
+              path="/profile"
+              element={<ProfilePage user={user} onSave={saveProfile} onLogout={logoutUser} />}
+            />
+            <Route
+              path="/account"
+              element={<ProfilePage user={user} onSave={saveProfile} onLogout={logoutUser} />}
+            />
+            <Route
+              path="/cart"
+              element={
+                <CartPage
+                  cartSummary={cartSummary}
+                  updateQuantity={updateQuantity}
+                  user={user}
+                />
+              }
+            />
             <Route path="/checkout" element={<CheckoutPage cartSummary={cartSummary} user={user} />} />
           </Routes>
         </main>
-        <CartSidebar
-          cartSummary={cartSummary}
-          updateQuantity={updateQuantity}
-          user={user}
-        />
       </div>
     </div>
   );
 }
 
 function Header({ cartCount, search, setSearch, user }) {
-  const location = useLocation();
-
   return (
     <header className="topbar">
       <Link className="brand-lockup brand-link" to="/">
@@ -215,15 +361,23 @@ function Header({ cartCount, search, setSearch, user }) {
           Categories
         </NavLink>
         <NavLink
-          className={({ isActive }) => `nav-chip${isActive ? " active" : ""}`}
-          to="/account"
+          className={({ isActive }) => `cart-pill${isActive ? " active" : ""}`}
+          to="/cart"
         >
-          {user ? user.name.split(" ")[0] : "Login"}
-        </NavLink>
-        <Link className="cart-pill" to={location.pathname === "/checkout" ? "/" : "/checkout"}>
           Cart
           <strong>{cartCount}</strong>
-        </Link>
+        </NavLink>
+        <NavLink
+          className={({ isActive }) => `nav-chip${isActive ? " active" : ""}`}
+          to={user ? "/profile" : "/register"}
+        >
+          {user ? "👤" : "Register"}
+        </NavLink>
+        {!user && (
+          <NavLink className={({ isActive }) => `nav-chip${isActive ? " active" : ""}`} to="/login">
+            Login
+          </NavLink>
+        )}
       </nav>
     </header>
   );
@@ -257,8 +411,8 @@ function HomePage({
             <Link className="primary-button" to="/categories">
               Browse all aisles
             </Link>
-            <Link className="secondary-button" to="/account">
-              Join in 30 seconds
+            <Link className="secondary-button" to="/register">
+              Register in 30 seconds
             </Link>
           </div>
         </div>
@@ -415,8 +569,8 @@ function ProductPage({ cart, addToCart, updateQuantity }) {
           </div>
           <div className="product-buy-row">
             <div className="detail-price">
-              <strong>Rs {product.price}</strong>
-              <span>Rs {product.oldPrice}</span>
+              <strong> Rs {product.price}</strong>
+              <p>{product.oldPrice}</p>
             </div>
             {quantity === 0 ? (
               <button className="primary-button" onClick={() => addToCart(product.id)}>
@@ -444,17 +598,143 @@ function ProductPage({ cart, addToCart, updateQuantity }) {
   );
 }
 
-function AccountPage({ user, onLogin }) {
+function RegistrationPage({ user, onRegister }) {
   const navigate = useNavigate();
   const [name, setName] = useState(user?.name ?? "");
   const [phone, setPhone] = useState(user?.phone ?? "");
+  const [email, setEmail] = useState(user?.email ?? "");
+  const [address, setAddress] = useState(user?.address ?? "");
+  const [errors, setErrors] = useState({});
 
   const submit = (event) => {
     event.preventDefault();
-    onLogin({
-      name: name || "Guest User",
-      phone: phone || "+91 99999 99999"
+    const nextErrors = validateRegistrationForm({ name, phone, email, address });
+
+    if (Object.keys(nextErrors).length > 0) {
+      setErrors(nextErrors);
+      return;
+    }
+
+    const createdUser = onRegister({
+      name: name.trim(),
+      phone: phone.trim(),
+      email: email.trim(),
+      address: address.trim()
     });
+    setErrors({});
+    navigate("/login", {
+      state: {
+        successMessage: user
+          ? "Profile updated successfully. Please log in again to continue."
+          : `${createdUser.name} registered successfully. You can now log in to QuickNest.`
+      }
+    });
+  };
+
+  return (
+    <div className="page-stack">
+      <section className="auth-card">
+        <div className="auth-copy">
+          <p className="hero-chip">Registration</p>
+          <h2>{user ? "Your QuickNest registration" : "Register your QuickNest account"}</h2>
+          <p className="hero-text">
+            Fill in your details to continue shopping faster and use this page later with a
+            real authentication backend if needed.
+          </p>
+          <ul className="auth-points">
+            <li>Save your delivery address for quick checkout</li>
+            <li>Store phone and email details for future backend integration</li>
+            <li>Show registration state directly in the navigation bar</li>
+          </ul>
+        </div>
+        <form className="auth-form" onSubmit={submit}>
+          <label>
+            Full name
+            <input
+              value={name}
+              onChange={(event) => setName(event.target.value)}
+              placeholder="Ali Khan"
+            />
+            {errors.name && <span className="form-error">{errors.name}</span>}
+          </label>
+          <label>
+            Phone number
+            <input
+              value={phone}
+              onChange={(event) => setPhone(event.target.value)}
+              placeholder="+91 98765 43210"
+            />
+            {errors.phone && <span className="form-error">{errors.phone}</span>}
+          </label>
+          <label>
+            Email
+            <input
+              type="email"
+              value={email}
+              onChange={(event) => setEmail(event.target.value)}
+              placeholder="ali@example.com"
+            />
+            {errors.email && <span className="form-error">{errors.email}</span>}
+          </label>
+          <label>
+            Address
+            <textarea
+              value={address}
+              onChange={(event) => setAddress(event.target.value)}
+              placeholder="House no, street, area, Chandigarh"
+              rows="4"
+            />
+            {errors.address && <span className="form-error">{errors.address}</span>}
+          </label>
+          <button className="primary-button" type="submit">
+            {user ? "Update registration" : "Register"}
+          </button>
+          {!user && (
+            <Link className="ghost-link auth-inline-link" to="/login">
+              Already registered? Login here
+            </Link>
+          )}
+        </form>
+      </section>
+    </div>
+  );
+}
+
+function LoginPage({ user, onLogin, hasAccounts }) {
+  const navigate = useNavigate();
+  const location = useLocation();
+  const [phone, setPhone] = useState("");
+  const [email, setEmail] = useState("");
+  const [error, setError] = useState("");
+
+  const successMessage = location.state?.successMessage ?? "";
+
+  const submit = (event) => {
+    event.preventDefault();
+
+    if (!phone.trim() && !email.trim()) {
+      setError("Enter your registered phone number or email to log in.");
+      return;
+    }
+
+    if (phone.trim() && !PHONE_PATTERN.test(phone.trim())) {
+      setError("Enter a valid phone number.");
+      return;
+    }
+
+    if (email.trim() && !EMAIL_PATTERN.test(email.trim())) {
+      setError("Enter a valid email address.");
+      return;
+    }
+
+    const result = onLogin({ phone, email });
+
+    if (!result.ok) {
+      setError(result.message);
+      return;
+    }
+
+    setError("");
     navigate("/");
   };
 
@@ -462,32 +742,261 @@ function AccountPage({ user, onLogin }) {
     <div className="page-stack">
       <section className="auth-card">
         <div className="auth-copy">
-          <p className="hero-chip">Account</p>
-          <h2>{user ? "Welcome back" : "Login or create your account"}</h2>
+          <p className="hero-chip">Login</p>
+          <h2>{user ? "Log in to continue" : "Login to your QuickNest account"}</h2>
           <p className="hero-text">
-            Use a simple mocked auth screen here and later swap it with Firebase, Supabase
-            or your own backend API.
+            Use the phone number or email that you entered during registration.
           </p>
           <ul className="auth-points">
-            <li>Saved address ready for one-click checkout</li>
-            <li>Order history and smart reorders</li>
-            <li>Promotions and wallet-style offers</li>
+            <li>Phone or email based quick login</li>
+            <li>Works with your saved registration details</li>
+            <li>Shows a success message after registration</li>
           </ul>
         </div>
         <form className="auth-form" onSubmit={submit}>
-          <label>
-            Full name
-            <input value={name} onChange={(event) => setName(event.target.value)} placeholder="Ali Khan" />
-          </label>
+          {successMessage && <div className="form-success">{successMessage}</div>}
+          {error && <div className="form-error-box">{error}</div>}
+          {!hasAccounts && (
+            <div className="form-error-box">
+              No user is registered yet. Create an account first, then log in.
+            </div>
+          )}
           <label>
             Phone number
-            <input value={phone} onChange={(event) => setPhone(event.target.value)} placeholder="+91 98765 43210" />
+            <input
+              value={phone}
+              onChange={(event) => setPhone(event.target.value)}
+              placeholder="+91 98765 43210"
+            />
+          </label>
+          <label>
+            Email
+            <input
+              type="email"
+              value={email}
+              onChange={(event) => setEmail(event.target.value)}
+              placeholder="ali@example.com"
+            />
           </label>
           <button className="primary-button" type="submit">
-            Continue
+            Login
           </button>
+          {!user && (
+            <Link className="ghost-link auth-inline-link" to="/register">
+              New here? Register first
+            </Link>
+          )}
         </form>
       </section>
+    </div>
+  );
+}
+
+function ProfilePage({ user, onSave, onLogout }) {
+  const [name, setName] = useState(user?.name ?? "");
+  const [phone, setPhone] = useState(user?.phone ?? "");
+  const [email, setEmail] = useState(user?.email ?? "");
+  const [address, setAddress] = useState(user?.address ?? "");
+  const [errors, setErrors] = useState({});
+  const [savedMessage, setSavedMessage] = useState("");
+  const [activeSection, setActiveSection] = useState("orders");
+
+  if (!user) {
+    return (
+      <div className="page-stack">
+        <section className="page-banner">
+          <div>
+            <p className="eyebrow">Profile</p>
+            <h2>Register first to create your profile</h2>
+            <p className="hero-text">
+              Complete registration before editing profile details.
+            </p>
+            <Link className="primary-button" to="/register">
+              Go to registration
+            </Link>
+          </div>
+        </section>
+      </div>
+    );
+  }
+
+  const submit = (event) => {
+    event.preventDefault();
+    const nextErrors = validateRegistrationForm({ name, phone, email, address });
+
+    if (Object.keys(nextErrors).length > 0) {
+      setErrors(nextErrors);
+      setSavedMessage("");
+      return;
+    }
+
+    onSave({
+      name: name.trim(),
+      phone: phone.trim(),
+      email: email.trim(),
+      address: address.trim()
+    });
+    setErrors({});
+    setSavedMessage("Profile updated successfully.");
+  };
+
+  return (
+    <div className="page-stack">
+      <section className="account-shell">
+        <div className="account-summary">
+          <p className="hero-chip">My Account</p>
+          <h2>{user.name}</h2>
+          <p className="account-detail">{user.phone}</p>
+          <p className="account-detail">{user.email}</p>
+          <button className="ghost-link account-logout" type="button" onClick={onLogout}>
+            Logout
+          </button>
+        </div>
+
+        <div className="account-panel">
+          <div className="account-menu">
+            <button
+              className={`account-menu-item${activeSection === "orders" ? " is-active" : ""}`}
+              onClick={() => setActiveSection("orders")}
+              type="button"
+            >
+              Your Order
+            </button>
+            <button
+              className={`account-menu-item${activeSection === "address" ? " is-active" : ""}`}
+              onClick={() => setActiveSection("address")}
+              type="button"
+            >
+              Address
+            </button>
+            <button
+              className={`account-menu-item${activeSection === "payments" ? " is-active" : ""}`}
+              onClick={() => setActiveSection("payments")}
+              type="button"
+            >
+              Payment History
+            </button>
+            <button
+              className={`account-menu-item${activeSection === "wallet" ? " is-active" : ""}`}
+              onClick={() => setActiveSection("wallet")}
+              type="button"
+            >
+              Wallet
+            </button>
+            <button
+              className={`account-menu-item${activeSection === "profile" ? " is-active" : ""}`}
+              onClick={() => setActiveSection("profile")}
+              type="button"
+            >
+              Update Profile
+            </button>
+          </div>
+
+          <div className="account-content">
+            {activeSection === "orders" && (
+              <div className="account-card">
+                <h3>Your Order</h3>
+                <p className="hero-text">
+                  No previous orders are stored yet in this local demo. Once checkout history is
+                  added, your latest orders will appear here.
+                </p>
+              </div>
+            )}
+
+            {activeSection === "address" && (
+              <div className="account-card">
+                <h3>Address</h3>
+                <p className="hero-text">{address}</p>
+                <p className="hero-text">This is the saved delivery address for your account.</p>
+              </div>
+            )}
+
+            {activeSection === "payments" && (
+              <div className="account-card">
+                <h3>Payment History</h3>
+                <p className="hero-text">
+                  Payment history is empty for now. When online payments are connected, completed
+                  payment records will show here.
+                </p>
+              </div>
+            )}
+
+            {activeSection === "wallet" && (
+              <div className="account-card">
+                <h3>Wallet</h3>
+                <p className="wallet-balance">Rs 0</p>
+                <p className="hero-text">
+                  Wallet balance, cashback, and coupon credits can be shown here in a future version.
+                </p>
+              </div>
+            )}
+
+            {activeSection === "profile" && (
+              <div className="account-card">
+                <h3>Update Profile</h3>
+                <form className="auth-form" onSubmit={submit}>
+                  {savedMessage && <div className="form-success">{savedMessage}</div>}
+                  <label>
+                    Full name
+                    <input value={name} onChange={(event) => setName(event.target.value)} />
+                    {errors.name && <span className="form-error">{errors.name}</span>}
+                  </label>
+                  <label>
+                    Phone number
+                    <input value={phone} onChange={(event) => setPhone(event.target.value)} />
+                    {errors.phone && <span className="form-error">{errors.phone}</span>}
+                  </label>
+                  <label>
+                    Email
+                    <input
+                      type="email"
+                      value={email}
+                      onChange={(event) => setEmail(event.target.value)}
+                    />
+                    {errors.email && <span className="form-error">{errors.email}</span>}
+                  </label>
+                  <label>
+                    Address
+                    <textarea
+                      value={address}
+                      onChange={(event) => setAddress(event.target.value)}
+                      rows="4"
+                    />
+                    {errors.address && <span className="form-error">{errors.address}</span>}
+                  </label>
+                  <button className="primary-button" type="submit">
+                    Save profile
+                  </button>
+                </form>
+              </div>
+            )}
+          </div>
+        </div>
+      </section>
+    </div>
+  );
+}
+
+function CartPage({ cartSummary, updateQuantity, user }) {
+  return (
+    <div className="page-stack">
+      <section className="page-banner">
+        <div>
+          <p className="eyebrow">Cart</p>
+          <h2>{cartSummary.count ? "Your QuickNest cart" : "Your cart is empty"}</h2>
+          <p className="hero-text">
+            Review items, update quantities, and continue to checkout when you are ready.
+          </p>
+        </div>
+      </section>
+      <div className="cart-page-shell">
+        <CartSidebar
+          cartSummary={cartSummary}
+          updateQuantity={updateQuantity}
+          user={user}
+          sticky={false}
+        />
+      </div>
     </div>
   );
 }
@@ -498,7 +1007,7 @@ function CheckoutPage({ cartSummary, user }) {
       <section className="page-banner">
         <div>
           <p className="eyebrow">Checkout</p>
-          <h2>{user ? `Delivering to ${user.name}` : "Sign in before checkout"}</h2>
+          <h2>{user ? `Delivering to ${user.name}` : "Register before checkout"}</h2>
           <p className="hero-text">
             This checkout is front-end only for now, but it is wired like a real order summary screen.
           </p>
@@ -582,8 +1091,8 @@ function ProductCard({ product, quantity, addToCart, updateQuantity }) {
       </Link>
       <div className="price-row">
         <div>
-          <strong>Rs {product.price}</strong>
-          <span>Rs {product.oldPrice}</span>
+          <strong>Rs {product.price} </strong>
+          <span>  {product.oldPrice}</span>
         </div>
         {quantity === 0 ? (
           <button className="add-button" onClick={() => addToCart(product.id)}>
@@ -592,7 +1101,7 @@ function ProductCard({ product, quantity, addToCart, updateQuantity }) {
         ) : (
           <div className="quantity-picker">
             <button onClick={() => updateQuantity(product.id, -1)}>-</button>
-            <span>{quantity}</span>
+            <p>{quantity}</p>
             <button onClick={() => updateQuantity(product.id, 1)}>+</button>
           </div>
         )}
@@ -601,9 +1110,9 @@ function ProductCard({ product, quantity, addToCart, updateQuantity }) {
   );
 }
 
-function CartSidebar({ cartSummary, updateQuantity, user }) {
+function CartSidebar({ cartSummary, updateQuantity, user, sticky = true }) {
   return (
-    <aside className="cart-drawer">
+    <aside className={`cart-drawer${sticky ? "" : " cart-drawer-static"}`}>
       <div className="cart-header">
         <div>
           <p className="eyebrow">Your cart</p>
@@ -615,6 +1124,7 @@ function CartSidebar({ cartSummary, updateQuantity, user }) {
       <div className="cart-status-banner">
         <strong>{user ? `Delivering for ${user.name}` : "Login for faster checkout"}</strong>
         <span>{cartSummary.total >= 199 ? "You unlocked free delivery." : "Add more to unlock free delivery."}</span>
+        {!user && <span>Register to save your address and profile details.</span>}
       </div>
 
       <div className="cart-items">
@@ -664,3 +1174,41 @@ function CartSidebar({ cartSummary, updateQuantity, user }) {
 }
 
 export default App;
+
+function normalizePhone(value) {
+  return value.replace(/[^\d+]/g, "");
+}
+
+function createAccountId(email, phone) {
+  const normalizedEmail = email.trim().toLowerCase();
+  const normalizedPhone = normalizePhone(phone.trim());
+  return normalizedEmail ? `email:${normalizedEmail}` : `phone:${normalizedPhone}`;
+}
+
+function validateRegistrationForm({ name, phone, email, address }) {
+  const errors = {};
+
+  if (!name.trim()) {
+    errors.name = "Full name is required.";
+  }
+
+  if (!phone.trim()) {
+    errors.phone = "Phone number is required.";
+  } else if (!PHONE_PATTERN.test(phone.trim())) {
+    errors.phone = "Enter a valid phone number.";
+  }
+
+  if (!email.trim()) {
+    errors.email = "Email is required.";
+  } else if (!EMAIL_PATTERN.test(email.trim())) {
+    errors.email = "Enter a valid email address.";
+  }
+
+  if (!address.trim()) {
+    errors.address = "Address is required.";
+  } else if (address.trim().length < 10) {
+    errors.address = "Address should be a little more detailed.";
+  }
+
+  return errors;
+}
